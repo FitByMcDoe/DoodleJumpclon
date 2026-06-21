@@ -1,0 +1,426 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>Skull Jump</title>
+<style>
+  :root {
+    --bone: #ece3cf;
+    --bone-shadow: #b9ac8f;
+    --night-top: #0b0a1e;
+    --night-bottom: #241a3a;
+    --glow: #6fe89a;
+    --stone: #4a4763;
+    --stone-light: #6c6889;
+  }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body {
+    height: 100%;
+    background: #05040f;
+    overflow: hidden;
+    font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+    -webkit-tap-highlight-color: transparent;
+  }
+  #wrap {
+    position: fixed;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  canvas {
+    display: block;
+    background: linear-gradient(180deg, var(--night-top), var(--night-bottom));
+    box-shadow: 0 0 60px rgba(111,232,154,0.12), 0 20px 60px rgba(0,0,0,0.6);
+    touch-action: none;
+  }
+  .overlay {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    color: var(--bone);
+    background: rgba(8,7,20,0.62);
+    backdrop-filter: blur(2px);
+    padding: 24px;
+    gap: 18px;
+  }
+  .overlay.hidden { display: none; }
+  .title {
+    font-size: clamp(34px, 9vw, 52px);
+    letter-spacing: 6px;
+    font-weight: 800;
+    text-shadow: 0 0 18px rgba(111,232,154,0.55);
+  }
+  .subtitle { font-size: 13px; letter-spacing: 2px; opacity: 0.7; }
+  .score-big { font-size: 56px; font-weight: 800; text-shadow: 0 0 18px rgba(111,232,154,0.45); }
+  .label { font-size: 12px; letter-spacing: 3px; opacity: 0.6; text-transform: uppercase; }
+  .best { font-size: 15px; opacity: 0.85; }
+  button {
+    margin-top: 6px;
+    font: inherit;
+    font-weight: 700;
+    letter-spacing: 3px;
+    color: #07210f;
+    background: var(--glow);
+    border: none;
+    border-radius: 999px;
+    padding: 14px 38px;
+    cursor: pointer;
+    box-shadow: 0 0 24px rgba(111,232,154,0.5);
+    transition: transform 0.12s ease;
+  }
+  button:hover { transform: scale(1.05); }
+  button:active { transform: scale(0.97); }
+  .hint { font-size: 11px; opacity: 0.5; letter-spacing: 1px; line-height: 1.7; }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <canvas id="game"></canvas>
+
+  <div id="startScreen" class="overlay">
+    <div class="title">SKULL&nbsp;JUMP</div>
+    <div class="subtitle">spring so hoch du kannst</div>
+    <button id="startBtn">START</button>
+    <div class="hint">
+      ⬅ ➡ Pfeiltasten oder A / D&nbsp;&nbsp;·&nbsp;&nbsp;am Handy: links / rechts tippen<br>
+      die Ränder sind offen — flieg links raus, komm rechts wieder rein
+    </div>
+  </div>
+
+  <div id="overScreen" class="overlay hidden">
+    <div class="label">Game Over</div>
+    <div id="finalScore" class="score-big">0</div>
+    <div id="bestScore" class="best">Beste: 0</div>
+    <button id="retryBtn">NOCHMAL</button>
+  </div>
+</div>
+
+<script>
+(() => {
+  "use strict";
+
+  // ---- Logische Spielgröße (alle Koordinaten in diesem System) ----
+  const W = 400, H = 600;
+  const canvas = document.getElementById("game");
+  const ctx = canvas.getContext("2d");
+
+  // ---- Skalierung: an Fenster anpassen, scharf auf Retina ----
+  function resize() {
+    const wrap = document.getElementById("wrap");
+    const maxW = wrap.clientWidth, maxH = wrap.clientHeight;
+    const scale = Math.min(maxW / W, maxH / H);
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    canvas.style.width = W * scale + "px";
+    canvas.style.height = H * scale + "px";
+    canvas.width = W * dpr;
+    canvas.height = H * dpr;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+  window.addEventListener("resize", resize);
+  resize();
+
+  // ---- Spielzustand ----
+  const GRAVITY = 0.32;
+  const JUMP_V = -12.2;
+  const MOVE = 5.2;
+  const PLAT_W = 68, PLAT_H = 15;
+
+  let skull, platforms, score, scrolled, running, stars;
+  let best = loadBest();
+
+  function loadBest() {
+    try { return parseInt(localStorage.getItem("skulljump_best")) || 0; }
+    catch (e) { return 0; }
+  }
+  function saveBest(v) {
+    try { localStorage.setItem("skulljump_best", v); } catch (e) {}
+  }
+
+  function makeStars() {
+    const arr = [];
+    for (let i = 0; i < 40; i++) {
+      arr.push({ x: Math.random() * W, y: Math.random() * H, r: Math.random() * 1.4 + 0.3, tw: Math.random() * Math.PI * 2 });
+    }
+    return arr;
+  }
+
+  function newPlatform(y) {
+    const moving = score > 800 && Math.random() < 0.28;
+    return {
+      x: Math.random() * (W - PLAT_W),
+      y,
+      moving,
+      dir: Math.random() < 0.5 ? -1 : 1,
+      speed: 0.8 + Math.random() * 0.8
+    };
+  }
+
+  function reset() {
+    skull = { x: W / 2 - 20, y: H - 120, vx: 0, vy: JUMP_V, w: 40, h: 44, face: 0 };
+    platforms = [];
+    // Startplattform direkt unter dem Schädel
+    platforms.push({ x: W / 2 - PLAT_W / 2, y: H - 70, moving: false, dir: 1, speed: 0 });
+    let y = H - 70;
+    while (y > -40) {
+      y -= 75 + Math.random() * 35;
+      platforms.push(newPlatform(y));
+    }
+    score = 0;
+    scrolled = 0;
+    stars = makeStars();
+  }
+
+  // ---- Eingaben ----
+  let left = false, right = false;
+  document.addEventListener("keydown", e => {
+    if (e.key === "ArrowLeft" || e.key === "a" || e.key === "A") left = true;
+    if (e.key === "ArrowRight" || e.key === "d" || e.key === "D") right = true;
+  });
+  document.addEventListener("keyup", e => {
+    if (e.key === "ArrowLeft" || e.key === "a" || e.key === "A") left = false;
+    if (e.key === "ArrowRight" || e.key === "d" || e.key === "D") right = false;
+  });
+  function touchHandler(e) {
+    left = right = false;
+    for (const t of e.touches) {
+      const rect = canvas.getBoundingClientRect();
+      if (t.clientX - rect.left < rect.width / 2) left = true; else right = true;
+    }
+  }
+  canvas.addEventListener("touchstart", e => { e.preventDefault(); touchHandler(e); }, { passive: false });
+  canvas.addEventListener("touchmove", e => { e.preventDefault(); touchHandler(e); }, { passive: false });
+  canvas.addEventListener("touchend", e => { e.preventDefault(); touchHandler(e); }, { passive: false });
+
+  // ---- Schädel zeichnen ----
+  function drawSkull(s) {
+    const cx = s.x + s.w / 2;
+    const cy = s.y + s.h / 2;
+    ctx.save();
+    ctx.translate(cx, cy);
+
+    // Glühen
+    ctx.shadowColor = "rgba(111,232,154,0.6)";
+    ctx.shadowBlur = 16;
+
+    // Schädelkalotte
+    ctx.fillStyle = "#ece3cf";
+    ctx.beginPath();
+    ctx.moveTo(-s.w / 2, 2);
+    ctx.bezierCurveTo(-s.w / 2, -s.h / 2, s.w / 2, -s.h / 2, s.w / 2, 2);
+    ctx.lineTo(s.w / 2 - 4, 8);
+    ctx.lineTo(-s.w / 2 + 4, 8);
+    ctx.closePath();
+    ctx.fill();
+
+    // Kiefer
+    ctx.beginPath();
+    ctx.moveTo(-s.w / 2 + 6, 6);
+    ctx.lineTo(-s.w / 2 + 8, s.h / 2 - 2);
+    ctx.quadraticCurveTo(0, s.h / 2 + 4, s.w / 2 - 8, s.h / 2 - 2);
+    ctx.lineTo(s.w / 2 - 6, 6);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.shadowBlur = 0;
+
+    // Augenhöhlen (glühend grün)
+    const look = Math.max(-3, Math.min(3, s.vx * 0.5));
+    ctx.fillStyle = "#0c0a18";
+    eye(-9 + look, -4, 9, 10);
+    eye(9 + look, -4, 9, 10);
+    ctx.fillStyle = "rgba(111,232,154,0.85)";
+    ctx.beginPath(); ctx.arc(-9 + look, -3, 2.4, 0, 7); ctx.fill();
+    ctx.beginPath(); ctx.arc(9 + look, -3, 2.4, 0, 7); ctx.fill();
+
+    // Nase
+    ctx.fillStyle = "#0c0a18";
+    ctx.beginPath();
+    ctx.moveTo(0, 1);
+    ctx.lineTo(-3, 7);
+    ctx.lineTo(3, 7);
+    ctx.closePath();
+    ctx.fill();
+
+    // Zähne
+    ctx.fillStyle = "#0c0a18";
+    for (let i = -2; i <= 2; i++) {
+      ctx.fillRect(i * 5 - 1.4, 12, 2.8, 7);
+    }
+
+    ctx.restore();
+
+    function eye(ex, ey, ew, eh) {
+      ctx.beginPath();
+      ctx.ellipse(ex, ey, ew / 2, eh / 2, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  function drawPlatform(p) {
+    ctx.fillStyle = p.moving ? "#5a567a" : "#4a4763";
+    roundRect(p.x, p.y, PLAT_W, PLAT_H, 5);
+    ctx.fill();
+    // obere Kante (Highlight)
+    ctx.fillStyle = "#6c6889";
+    roundRect(p.x, p.y, PLAT_W, 4, 4);
+    ctx.fill();
+    // Risse
+    ctx.strokeStyle = "rgba(8,7,20,0.5)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(p.x + PLAT_W * 0.4, p.y + 4);
+    ctx.lineTo(p.x + PLAT_W * 0.45, p.y + PLAT_H);
+    ctx.stroke();
+  }
+
+  function roundRect(x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath();
+  }
+
+  function drawBackground() {
+    // Mond
+    ctx.save();
+    ctx.shadowColor = "rgba(236,227,207,0.4)";
+    ctx.shadowBlur = 40;
+    ctx.fillStyle = "#d8cfb8";
+    ctx.beginPath();
+    ctx.arc(W - 70, 90, 34, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+    ctx.fillStyle = "rgba(11,10,30,0.5)";
+    ctx.beginPath(); ctx.arc(W - 58, 80, 30, 0, Math.PI * 2); ctx.fill();
+
+    // Sterne
+    const t = performance.now() / 600;
+    for (const st of stars) {
+      const a = 0.4 + 0.4 * Math.sin(t + st.tw);
+      ctx.fillStyle = `rgba(236,227,207,${a})`;
+      ctx.beginPath();
+      ctx.arc(st.x, st.y, st.r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  // ---- Spiel-Loop ----
+  function update() {
+    if (!running) return;
+
+    // horizontale Steuerung
+    if (left && !right) skull.vx = -MOVE;
+    else if (right && !left) skull.vx = MOVE;
+    else skull.vx *= 0.8;
+
+    skull.x += skull.vx;
+    // Rand-Wrap
+    if (skull.x + skull.w < 0) skull.x = W;
+    else if (skull.x > W) skull.x = -skull.w;
+
+    // Schwerkraft
+    skull.vy += GRAVITY;
+    skull.y += skull.vy;
+
+    // bewegliche Plattformen
+    for (const p of platforms) {
+      if (p.moving) {
+        p.x += p.dir * p.speed;
+        if (p.x < 0) { p.x = 0; p.dir = 1; }
+        if (p.x + PLAT_W > W) { p.x = W - PLAT_W; p.dir = -1; }
+      }
+    }
+
+    // Kollision (nur beim Fallen)
+    if (skull.vy > 0) {
+      for (const p of platforms) {
+        const feet = skull.y + skull.h;
+        if (skull.x + skull.w - 8 > p.x && skull.x + 8 < p.x + PLAT_W &&
+            feet > p.y && feet < p.y + PLAT_H + skull.vy) {
+          skull.vy = JUMP_V;
+        }
+      }
+    }
+
+    // Kamera nach oben scrollen
+    if (skull.y < H * 0.42) {
+      const dy = H * 0.42 - skull.y;
+      skull.y = H * 0.42;
+      score += Math.round(dy);
+      scrolled += dy;
+      for (const p of platforms) p.y += dy;
+      for (const st of stars) {
+        st.y += dy * 0.3;
+        if (st.y > H) { st.y -= H; st.x = Math.random() * W; }
+      }
+    }
+
+    // alte Plattformen entfernen, neue oben generieren
+    platforms = platforms.filter(p => p.y < H + 20);
+    let topY = platforms.reduce((m, p) => Math.min(m, p.y), H);
+    while (topY > -40) {
+      topY -= 70 + Math.random() * 40;
+      platforms.push(newPlatform(topY));
+    }
+
+    // Game Over
+    if (skull.y > H) endGame();
+  }
+
+  function render() {
+    ctx.clearRect(0, 0, W, H);
+    drawBackground();
+    for (const p of platforms) drawPlatform(p);
+    drawSkull(skull);
+
+    // Score
+    ctx.fillStyle = "rgba(236,227,207,0.9)";
+    ctx.font = "700 26px ui-monospace, monospace";
+    ctx.textAlign = "left";
+    ctx.fillText(score, 16, 38);
+  }
+
+  function loop() {
+    update();
+    render();
+    requestAnimationFrame(loop);
+  }
+
+  // ---- Screens ----
+  const startScreen = document.getElementById("startScreen");
+  const overScreen = document.getElementById("overScreen");
+
+  function startGame() {
+    reset();
+    running = true;
+    startScreen.classList.add("hidden");
+    overScreen.classList.add("hidden");
+  }
+
+  function endGame() {
+    running = false;
+    if (score > best) { best = score; saveBest(best); }
+    document.getElementById("finalScore").textContent = score;
+    document.getElementById("bestScore").textContent = "Beste: " + best;
+    overScreen.classList.remove("hidden");
+  }
+
+  document.getElementById("startBtn").addEventListener("click", startGame);
+  document.getElementById("retryBtn").addEventListener("click", startGame);
+
+  reset();
+  render();
+  loop();
+})();
+</script>
+</body>
+</html>
